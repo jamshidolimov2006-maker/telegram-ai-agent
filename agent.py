@@ -1,0 +1,102 @@
+"""AI agent yadrosi: Gemini modeli + vositalar (web-qidiruv, vaqt, eslatmalar).
+
+Vositalar Google GenAI SDK'ning "automatic function calling" funksiyasi orqali
+ishlaydi: model o'zi chaqiradi, SDK natijani modelga qaytaradi.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import threading
+
+from google import genai
+from google.genai import types
+
+from tools import ReminderStore, get_current_time, web_search
+
+logger = logging.getLogger(__name__)
+
+SYSTEM_PROMPT = """\
+Sen Telegram botdagi foydali AI agentsan.
+
+Qoidalar:
+- Javobni foydalanuvchi yozgan tilda ber (o'zbekcha yozilsa — o'zbekcha, ruscha bo'lsa — ruscha).
+- Javoblar qisqa, aniq va foydali bo'lsin (Telegram uchun).
+- Faqat oddiy matn ishlat: Markdown yoki HTML belgilar ishlatma.
+- Joriy ma'lumot (yangilik, narx, ob-havo, fakt, jadval) kerak bo'lsa — web_search dan foydalan.
+- Sana, kun, vaqt so'ralsa — get_current_time dan foydalan.
+- "Eslat", "eslatma qo'y", "meni ogohlantir" kabi so'rovlar bo'lsa — set_reminder bilan eslatma qo'y.
+- Bilmasang — taxmin qilma, avval webdan qidir.
+"""
+
+
+class Agent:
+    def __init__(self) -> None:
+        api_key = os.getenv("GEMINI_API_KEY")
+        if not api_key:
+            raise SystemExit(
+                "GEMINI_API_KEY topilmadi. .env faylga GEMINI_API_KEY=... qo'shing "
+                "(namuna: .env.example faylga qarang)."
+            )
+        self.client = genai.Client(api_key=api_key)
+        self.model = os.getenv("GEMINI_MODEL", "gemini-flash-latest")
+        self.reminders = ReminderStore()
+
+        # Bir vaqtning o'zida bitta ishga tushirish — sodda va xavfsiz.
+        self._lock = threading.Lock()
+        self._current_chat_id: int | None = None
+        self._chats: dict[int, object] = {}
+        self._max_history = 40  # ~20 almashuv; oshsa suhbat yangilanadi
+
+        def set_reminder(text: str, minutes: float) -> str:
+            """Schedule a Telegram reminder message for the user.
+
+            Args:
+                text: The reminder message text.
+                minutes: Minutes from now when the reminder should be sent (1-1440).
+            """
+            return self.reminders.add(self._current_chat_id or 0, text, minutes)
+
+        # Python funksiyalari — SDK ularni modelga avtomatik e'lon qiladi
+        # va model chaqirganda o'zi bajaradi.
+        self._tools = [web_search, get_current_time, set_reminder]
+
+    def run(self, user_id: int, chat_id: int, user_text: str) -> str:
+        """Foydalanuvchi xabariga agent javobini qaytaradi (bloklovchi).
+
+        Chaqiruvchi tomon asyncio.to_thread ichida ishga tushirishi kerak.
+        """
+        with self._lock:
+            self._current_chat_id = chat_id
+            return self._run_locked(user_id, user_text)
+
+    def _run_locked(self, user_id: int, user_text: str) -> str:
+        chat = self._chats.get(user_id)
+        if chat is None or len(chat.history) > self._max_history:
+            chat = self._new_chat()
+            self._chats[user_id] = chat
+
+        try:
+            response = chat.send_message(user_text)
+        except Exception as e:
+            logger.exception("Gemini API xatosi")
+            return f"AI bilan bog'lanishda xatolik: {e}"
+
+        try:
+            text = (response.text or "").strip()
+        except Exception:
+            text = ""
+        return text or "Javob bo'sh qaytdi. Iltimos, boshqacha so'rang."
+
+    def _new_chat(self):
+        config = types.GenerateContentConfig(
+            system_instruction=SYSTEM_PROMPT,
+            tools=self._tools,
+            temperature=0.6,
+        )
+        return self.client.chats.create(model=self.model, config=config)
+
+    def reset(self, user_id: int) -> None:
+        """Foydalanuvchi suhbat tarixini tozalaydi."""
+        self._chats.pop(user_id, None)
