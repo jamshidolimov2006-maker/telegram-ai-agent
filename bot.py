@@ -7,6 +7,7 @@ kabi platformalarda xizmat portni "eshitishi" uchun kerak.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import threading
@@ -43,18 +44,21 @@ MAX_MESSAGE = 4000  # Telegram xabar limiti — 4096
 
 
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    logger.info("BUYRUQ: /start chat=%s", update.effective_chat.id)
     await update.message.reply_text(
-        "Salom! Men AI agentman.\n\n"
+        "Salom! Men Bilimdonman — AI agentman.\n\n"
         "Menga istalgan savol yozing — webdan qidirib, sana/vaqt aytib, "
         "eslatma qo'yib beraman.\n\n"
         "Misol:\n"
         "• \"Toshkentda bugun ob-havo qanday?\"\n"
         "• \"Hozir nechi bo'ldi?\"\n"
-        "• \"20 daqiqadan keyin meni eslat\"\n\n"
+        "• \"20 daqiqadan keyin meni eslat\"\n"
+        "• Rasm yuboring — tavsiflab beraman\n\n"
         "Buyruqlar:\n"
         "/reset — suhbatni yangidan boshlash\n"
         "/help — yordam"
     )
+    logger.info("JAVOB YUBORILDI: /start chat=%s", update.effective_chat.id)
 
 
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -62,16 +66,21 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def cmd_reset(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    logger.info("BUYRUQ: /reset chat=%s", update.effective_chat.id)
     if agent is not None:
         agent.reset(update.effective_user.id)
     await update.message.reply_text("Suhbat tozalandi. Qaytadan boshlaymiz!")
+    logger.info("JAVOB YUBORILDI: /reset chat=%s", update.effective_chat.id)
 
 
 async def _keep_typing(bot, chat_id: int, stop: asyncio.Event) -> None:
     """Agent ishlagan payt "yozmoqda..." indikatorini saqlaydi."""
     while not stop.is_set():
         try:
-            await bot.send_chat_action(chat_id=chat_id, action=ChatAction.TYPING)
+            await asyncio.wait_for(
+                bot.send_chat_action(chat_id=chat_id, action=ChatAction.TYPING),
+                timeout=5,
+            )
         except Exception:
             pass
         try:
@@ -83,7 +92,10 @@ async def _keep_typing(bot, chat_id: int, stop: asyncio.Event) -> None:
 async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user_id = update.effective_user.id
     chat_id = update.effective_chat.id
-    user_text = update.message.text
+    user_text = update.effective_message.text  # tahrirlangan xabar uchun ham
+    logger.info(
+        "XABAR KELDI: chat=%s user=%s text=%r", chat_id, user_id, user_text
+    )
 
     # Xuddiy foydalanuvchining xabarlari ketma-ket ishlanadi
     lock = locks.setdefault(user_id, asyncio.Lock())
@@ -94,13 +106,71 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             reply = await asyncio.to_thread(agent.run, user_id, chat_id, user_text)
         finally:
             stop.set()
-            await typing_task
+            typing_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await typing_task
+
+    logger.info("AGENT JAVOB BERDI: chat=%s len=%s", chat_id, len(reply or ""))
 
     # Javob Juda uzun bo'lsa bo'laklarga bo'linadi (Telegram limiti 4096)
     if not reply:
         reply = "Javob bo'sh qaytdi. Iltimos, qayta urinib ko'ring."
     for i in range(0, len(reply), MAX_MESSAGE):
         await update.message.reply_text(reply[i : i + MAX_MESSAGE])
+        logger.info(
+            "JAVOB YUBORILDI: chat=%s bo'lak=%s/%s",
+            chat_id,
+            i // MAX_MESSAGE + 1,
+            (len(reply) - 1) // MAX_MESSAGE + 1,
+        )
+
+
+async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Rasm kelsa — Gemini vision bilan tavsiflaydi."""
+    user_id = update.effective_user.id
+    chat_id = update.effective_chat.id
+    photo = update.effective_message.photo[-1]  # eng yuqori sifatli variant
+    logger.info(
+        "RASM KELDI: chat=%s size=%sx%s", chat_id, photo.width, photo.height
+    )
+
+    lock = locks.setdefault(user_id, asyncio.Lock())
+    async with lock:
+        tg_file = await photo.get_file()
+        data = bytes(await tg_file.download_as_bytearray())
+        logger.info("RASM YUKLANDI: chat=%s bayt=%s", chat_id, len(data))
+
+        stop = asyncio.Event()
+        typing_task = asyncio.create_task(_keep_typing(context.bot, chat_id, stop))
+        try:
+            reply = await asyncio.to_thread(agent.describe_photo, user_id, chat_id, data)
+        finally:
+            stop.set()
+            typing_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await typing_task
+
+    logger.info("RASM TAVSIFI TAYYOR: chat=%s len=%s", chat_id, len(reply or ""))
+    if not reply:
+        reply = "Rasmni tavsiflab bo'lmadi."
+    for i in range(0, len(reply), MAX_MESSAGE):
+        await update.message.reply_text(reply[i : i + MAX_MESSAGE])
+    logger.info("JAVOB YUBORILDI (rasm): chat=%s", chat_id)
+
+
+async def on_other(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Matn bo'lmagan yoki noma'lum buyruq — foydalanuvchiga yo'l ko'rsatadi."""
+    msg = update.effective_message
+    logger.info("MATNSIZ XABAR: chat=%s", update.effective_chat.id)
+    if msg:
+        await msg.reply_text(
+            "Matn yoki rasm yuboring — ikkalasiga ham javob beraman.\n\n"
+            "Misol: \"Hozir soat nechi?\" yoki rasm yoki \"/start\""
+        )
+
+
+async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    logger.error("XATO: %s", context.error, exc_info=context.error)
 
 
 def _start_health_server() -> None:
@@ -138,6 +208,7 @@ async def on_startup(app: Application) -> None:
                         chat_id=r["chat_id"],
                         text=f"⏰ Eslatma:\n{r['text']}",
                     )
+                    logger.info("ESLATMA YUBORILDI: chat=%s", r["chat_id"])
                 except Exception:
                     logger.exception("Eslatma yuborilmadi")
 
@@ -165,6 +236,10 @@ def main() -> None:
     app.add_handler(CommandHandler("help", cmd_help))
     app.add_handler(CommandHandler("reset", cmd_reset))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_message))
+    app.add_handler(MessageHandler(filters.PHOTO, on_photo))
+    # Oxirgi: rasm/matn bo'lmagan yoki noma'lum buyruq
+    app.add_handler(MessageHandler(filters.ALL, on_other))
+    app.add_error_handler(on_error)
 
     logger.info("Bot ishga tushdi (model: %s)", agent.model)
     app.run_polling(

@@ -28,6 +28,20 @@ Qoidalar:
 - Sana, kun, vaqt so'ralsa — get_current_time dan foydalan.
 - "Eslat", "eslatma qo'y", "meni ogohlantir" kabi so'rovlar bo'lsa — set_reminder bilan eslatma qo'y.
 - Bilmasang — taxmin qilma, avval webdan qidir.
+
+Joylar haqida so'raganda (do'kon, kafe, oshxona, restoran, supermarket,
+bank, apteka, go'zallik saloni va boshqalar) — web_search bilan qidirib,
+javobni shu formatda ber:
+
+📍 Joy: <joy nomi>
+🏠 Manzil: <to'liq manzil, shahar bilan>
+📞 Telefon: <raqam bo'lsa>
+🕐 Ish vaqti: <bo'lsa>
+ filiallar: <barcha filiallar manzillari, bo'lsa>
+
+Filiallar ko'p bo'lsa — barchasini ro'yxat sifatida yoz. Ma'lumot
+topilmasa — "topa olmadim" deb ayting, manzilni o'ylab topma.
+Shahar aniq bo'lmasa — foydalanuvchidan qaysi shaharligini so'ra.
 """
 
 
@@ -40,7 +54,7 @@ class Agent:
                 "(namuna: .env.example faylga qarang)."
             )
         self.client = genai.Client(api_key=api_key)
-        self.model = os.getenv("GEMINI_MODEL", "gemini-flash-latest")
+        self.model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
         self.reminders = ReminderStore()
 
         # Bir vaqtning o'zida bitta ishga tushirish — sodda va xavfsiz.
@@ -73,14 +87,20 @@ class Agent:
 
     def _run_locked(self, user_id: int, user_text: str) -> str:
         chat = self._chats.get(user_id)
-        if chat is None or len(chat.history) > self._max_history:
+        if chat is None or len(chat.get_history()) > self._max_history:
             chat = self._new_chat()
             self._chats[user_id] = chat
 
         try:
             response = chat.send_message(user_text)
         except Exception as e:
+            err = str(e)
             logger.exception("Gemini API xatosi")
+            if "429" in err or "RESOURCE_EXHAUSTED" in err:
+                return (
+                    "⏳ Hozircha AI so'rovlar limiti to'ldi (bepul reja: ~5 so'rov/daqiqa). "
+                    "Birozdan keyin qayta yozing — 1 daqiqada ochiladi."
+                )
             return f"AI bilan bog'lanishda xatolik: {e}"
 
         try:
@@ -96,6 +116,42 @@ class Agent:
             temperature=0.6,
         )
         return self.client.chats.create(model=self.model, config=config)
+
+    def describe_photo(self, user_id: int, chat_id: int, data: bytes) -> str:
+        """Rasmni tavsiflaydi (Gemini vision). Bloklovchi — to_thread'da chaqirilsin."""
+        with self._lock:
+            self._current_chat_id = chat_id
+            chat = self._chats.get(user_id)
+            if chat is None or len(chat.get_history()) > self._max_history:
+                chat = self._new_chat()
+                self._chats[user_id] = chat
+
+            image_part = types.Part.from_bytes(data=data, mime_type="image/jpeg")
+            prompt_part = types.Part.from_text(
+                text=(
+                    "Bu rasmni tavsiflab ber: kim yoki kimlar turgan, qayerda "
+                    "turgan, nima kiygan, atrofida nima bor, kayfiyat qanday. "
+                    "Ism yoki aniq ma'lumot ko'rinmasa — o'ylab topma, "
+                    "ko'ringaningni yoz."
+                )
+            )
+            try:
+                response = chat.send_message([image_part, prompt_part])
+            except Exception as e:
+                err = str(e)
+                logger.exception("Gemini API xatosi (rasm)")
+                if "429" in err or "RESOURCE_EXHAUSTED" in err:
+                    return (
+                        "⏳ Hozircha AI so'rovlar limiti to'ldi. "
+                        "Birozdan keyin qayta yuboring."
+                    )
+                return f"Rasmni ko'rishda xatolik: {e}"
+
+        try:
+            text = (response.text or "").strip()
+        except Exception:
+            text = ""
+        return text or "Rasmni tavsiflab bo'lmadi."
 
     def reset(self, user_id: int) -> None:
         """Foydalanuvchi suhbat tarixini tozalaydi."""
