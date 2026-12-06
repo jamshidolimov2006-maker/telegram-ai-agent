@@ -38,6 +38,7 @@ TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 
 agent = None  # main() da yaratiladi
 locks: dict[int, asyncio.Lock] = {}
+derslik_ctx: dict[int, str] = {}  # /derslik dan keyin mavzu raqami uchun kontekst
 _sweeper_task: asyncio.Task | None = None
 
 MAX_MESSAGE = 4000  # Telegram xabar limiti — 4096
@@ -59,6 +60,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "⏰ Eslatmalar\n"
         "• \"Ertaga 7 da imtihonga eslat\"\n\n"
         "Buyruqlar:\n"
+        "/derslik <fan> — fan bo'yicha darslik (masalan: /derslik Fizika)\n"
         "/quiz <mavzu> — test rejimi (masalan: /quiz Algebra)\n"
         "/reset — suhbatni yangidan boshlash\n"
         "/help — yordam"
@@ -72,6 +74,15 @@ async def _reply_with_agent(update: Update, context: ContextTypes.DEFAULT_TYPE,
     user_id = update.effective_user.id
     chat_id = update.effective_chat.id
     logger.info("XABAR KELDI: chat=%s user=%s text=%r", chat_id, user_id, user_text)
+
+    # /derslik dan keyin faqat raqam yozilsa — darslik kontekstini qo'shamiz
+    if user_text.strip().isdigit() and user_id in derslik_ctx:
+        user_text = (
+            f"{derslik_ctx[user_id]}\n\n"
+            f"Yuqoridagi darslikdan foydalanuvchi {user_text.strip()}-mavzuni "
+            f"tanladi. Ushbu mavzuni darslik tarzida o'qit: maqsad, nazariya, "
+            f"ko'rgazmali misol, mustaqil mashqlar va javoblar."
+        )
 
     lock = locks.setdefault(user_id, asyncio.Lock())
     async with lock:
@@ -96,6 +107,38 @@ async def _reply_with_agent(update: Update, context: ContextTypes.DEFAULT_TYPE,
             i // MAX_MESSAGE + 1,
             (len(reply) - 1) // MAX_MESSAGE + 1,
         )
+
+
+async def cmd_derslik(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Darslik rejimi: /derslik <fan> — fan bo'yicha darsliklar bazasidan."""
+    from darsliklar import find_subject, format_derslik, subjects_list
+
+    topic = " ".join(context.args).strip() if context.args else ""
+    logger.info("BUYRUQ: /derslik chat=%s fan=%r", update.effective_chat.id, topic)
+
+    if not topic:
+        await update.message.reply_text(
+            subjects_list()
+            + "\n\nMisol: /derslik Matematika\n"
+            "Yoki: /derslik Fizika\n\n"
+            "Mavzu raqamini yozsangiz — batafsil darslik beraman."
+        )
+        return
+
+    found = find_subject(topic)
+    if found:
+        subject, data = found
+        # Keyingi xabar ("3" raqami) uchun kontekstni saqlaymiz
+        derslik_ctx[update.effective_user.id] = format_derslik(subject, data)
+        await update.message.reply_text(derslik_ctx[update.effective_user.id])
+        return
+
+    # Bazada yo'q fan — AI o'zi qurib beradi
+    await _reply_with_agent(
+        update, context,
+        f"Darslik rejimi. \"{topic}\" fani bo'yicha darslik boshla: "
+        f"avval asosiy mavzular ro'yxatini ber.",
+    )
 
 
 async def cmd_quiz(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -125,6 +168,7 @@ async def cmd_reset(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     logger.info("BUYRUQ: /reset chat=%s", update.effective_chat.id)
     if agent is not None:
         agent.reset(update.effective_user.id)
+    derslik_ctx.pop(update.effective_user.id, None)
     await update.message.reply_text("Suhbat tozalandi. Qaytadan boshlaymiz!")
     logger.info("JAVOB YUBORILDI: /reset chat=%s", update.effective_chat.id)
 
@@ -261,6 +305,7 @@ def main() -> None:
     app.add_handler(CommandHandler("help", cmd_help))
     app.add_handler(CommandHandler("reset", cmd_reset))
     app.add_handler(CommandHandler("quiz", cmd_quiz))
+    app.add_handler(CommandHandler("derslik", cmd_derslik))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_message))
     app.add_handler(MessageHandler(filters.PHOTO, on_photo))
     # Oxirgi: rasm/matn bo'lmagan yoki noma'lum buyruq
