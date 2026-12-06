@@ -46,19 +46,75 @@ MAX_MESSAGE = 4000  # Telegram xabar limiti — 4096
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     logger.info("BUYRUQ: /start chat=%s", update.effective_chat.id)
     await update.message.reply_text(
-        "Salom! Men Bilimdonman — AI agentman.\n\n"
-        "Menga istalgan savol yozing — webdan qidirib, sana/vaqt aytib, "
-        "eslatma qo'yib beraman.\n\n"
-        "Misol:\n"
-        "• \"Toshkentda bugun ob-havo qanday?\"\n"
-        "• \"Hozir nechi bo'ldi?\"\n"
-        "• \"20 daqiqadan keyin meni eslat\"\n"
+        "Salom! Men Bilimdonman — talabalarning AI yordamchisi.\n\n"
+        "🎓 Imtihonga tayyorlanish\n"
+        "• \"Algebra bo'yicha nazariyani tushuntir\"\n"
+        "• \"Fizikadan 5 ta savol ber\" yoki /quiz Fizika\n\n"
+        "📝 Topshiriqlar\n"
+        "• \"Bu misolni qadam-baqadam yechib ber\"\n"
+        "• \"Referat uchun reja tuzib ber\"\n\n"
+        "🔍 Umumiy savollar\n"
+        "• \"Toshkentda ob-havo qanday?\"\n"
         "• Rasm yuboring — tavsiflab beraman\n\n"
+        "⏰ Eslatmalar\n"
+        "• \"Ertaga 7 da imtihonga eslat\"\n\n"
         "Buyruqlar:\n"
+        "/quiz <mavzu> — test rejimi (masalan: /quiz Algebra)\n"
         "/reset — suhbatni yangidan boshlash\n"
         "/help — yordam"
     )
     logger.info("JAVOB YUBORILDI: /start chat=%s", update.effective_chat.id)
+
+
+async def _reply_with_agent(update: Update, context: ContextTypes.DEFAULT_TYPE,
+                            user_text: str) -> None:
+    """Agentni chaqirib, javobni yuboruvchi umumiy yordamchi."""
+    user_id = update.effective_user.id
+    chat_id = update.effective_chat.id
+    logger.info("XABAR KELDI: chat=%s user=%s text=%r", chat_id, user_id, user_text)
+
+    lock = locks.setdefault(user_id, asyncio.Lock())
+    async with lock:
+        stop = asyncio.Event()
+        typing_task = asyncio.create_task(_keep_typing(context.bot, chat_id, stop))
+        try:
+            reply = await asyncio.to_thread(agent.run, user_id, chat_id, user_text)
+        finally:
+            stop.set()
+            typing_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await typing_task
+
+    logger.info("AGENT JAVOB BERDI: chat=%s len=%s", chat_id, len(reply or ""))
+    if not reply:
+        reply = "Javob bo'sh qaytdi. Iltimos, qayta urinib ko'ring."
+    for i in range(0, len(reply), MAX_MESSAGE):
+        await update.message.reply_text(reply[i : i + MAX_MESSAGE])
+        logger.info(
+            "JAVOB YUBORILDI: chat=%s bo'lak=%s/%s",
+            chat_id,
+            i // MAX_MESSAGE + 1,
+            (len(reply) - 1) // MAX_MESSAGE + 1,
+        )
+
+
+async def cmd_quiz(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Test rejimi: /quiz <mavzu> — bot savollarni birma-bir beradi."""
+    topic = " ".join(context.args).strip() if context.args else ""
+    logger.info("BUYRUQ: /quiz chat=%s topic=%r", update.effective_chat.id, topic)
+    if not topic:
+        await update.message.reply_text(
+            "Mavzuni yozing, masalan:\n"
+            "/quiz Algebra\n"
+            "/quiz Informatika\n"
+            "/quiz Botanika"
+        )
+        return
+    await _reply_with_agent(
+        update, context,
+        f"Mavzu: {topic}. Menga ushbu mavzu bo'yicha imtihonga tayyorlanish "
+        f"uchun test tuz. Savollarni birma-bir so'ra (test rejimi).",
+    )
 
 
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -90,39 +146,8 @@ async def _keep_typing(bot, chat_id: int, stop: asyncio.Event) -> None:
 
 
 async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    user_id = update.effective_user.id
-    chat_id = update.effective_chat.id
     user_text = update.effective_message.text  # tahrirlangan xabar uchun ham
-    logger.info(
-        "XABAR KELDI: chat=%s user=%s text=%r", chat_id, user_id, user_text
-    )
-
-    # Xuddiy foydalanuvchining xabarlari ketma-ket ishlanadi
-    lock = locks.setdefault(user_id, asyncio.Lock())
-    async with lock:
-        stop = asyncio.Event()
-        typing_task = asyncio.create_task(_keep_typing(context.bot, chat_id, stop))
-        try:
-            reply = await asyncio.to_thread(agent.run, user_id, chat_id, user_text)
-        finally:
-            stop.set()
-            typing_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await typing_task
-
-    logger.info("AGENT JAVOB BERDI: chat=%s len=%s", chat_id, len(reply or ""))
-
-    # Javob Juda uzun bo'lsa bo'laklarga bo'linadi (Telegram limiti 4096)
-    if not reply:
-        reply = "Javob bo'sh qaytdi. Iltimos, qayta urinib ko'ring."
-    for i in range(0, len(reply), MAX_MESSAGE):
-        await update.message.reply_text(reply[i : i + MAX_MESSAGE])
-        logger.info(
-            "JAVOB YUBORILDI: chat=%s bo'lak=%s/%s",
-            chat_id,
-            i // MAX_MESSAGE + 1,
-            (len(reply) - 1) // MAX_MESSAGE + 1,
-        )
+    await _reply_with_agent(update, context, user_text)
 
 
 async def on_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -235,6 +260,7 @@ def main() -> None:
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("help", cmd_help))
     app.add_handler(CommandHandler("reset", cmd_reset))
+    app.add_handler(CommandHandler("quiz", cmd_quiz))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_message))
     app.add_handler(MessageHandler(filters.PHOTO, on_photo))
     # Oxirgi: rasm/matn bo'lmagan yoki noma'lum buyruq
