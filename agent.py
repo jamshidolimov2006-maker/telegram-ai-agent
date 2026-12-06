@@ -151,8 +151,13 @@ class Agent:
             image_part = types.Part.from_bytes(data=data, mime_type="image/jpeg")
             prompt_part = types.Part.from_text(
                 text=(
-                    "Bu rasmni tavsiflab ber: kim yoki kimlar turgan, qayerda "
-                    "turgan, nima kiygan, atrofida nima bor, kayfiyat qanday. "
+                    "Rasmga qarab quyidagilardan birini qil:\n"
+                    "1) Agar rasm o'quv masalasi, misol, savol, kitob sahifasi "
+                    "yoki topshiriq bo'lsa — uni o'qib YECHING: avval shartni "
+                    "qisqa keltir, keyin qadam-baqadam yech (har bir bosqichni "
+                    "tushuntirib), javobni aniq belgilab yoz.\n"
+                    "2) Agar boshqa rasm bo'lsa (odam, manzara, buyum va h.k.) "
+                    "— tavsiflab ber: kim/qayerda/nima kiygan/atrofida nima bor.\n"
                     "Ism yoki aniq ma'lumot ko'rinmasa — o'ylab topma, "
                     "ko'ringaningni yoz."
                 )
