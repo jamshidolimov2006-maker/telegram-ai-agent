@@ -13,7 +13,7 @@ import threading
 from google import genai
 from google.genai import types
 
-from tools import ReminderStore, get_current_time, web_search
+from tools import ReminderStore, get_current_time, get_weather, web_search
 
 logger = logging.getLogger(__name__)
 
@@ -25,7 +25,9 @@ Umumiy qoidalar:
 - Javobni foydalanuvchi yozgan tilda ber (o'zbekcha yozilsa — o'zbekcha).
 - Javoblar aniq va foydali bo'lsin (Telegram uchun).
 - Faqat oddiy matn ishlat: Markdown yoki HTML belgilar ishlatma.
-- Joriy ma'lumot (yangilik, narx, ob-havo, fakt) kerak bo'lsa — web_search dan foydalan.
+- Ob-havo so'ralsa (bugun/ertaga, qaysi shahar) — get_weather dan foydalan
+  (uch kunlik prognoz bilan).
+- Joriy ma'lumot (yangilik, narx, fakt) kerak bo'lsa — web_search dan foydalan.
 - Sana, kun, vaqt so'ralsa — get_current_time dan foydalan.
 - "Eslat", "eslatma qo'y" kabi so'rovlar bo'lsa — set_reminder bilan eslatma qo'y.
 - Bilmasang — taxmin qilma, avval webdan qidir.
@@ -110,7 +112,7 @@ class Agent:
 
         # Python funksiyalari — SDK ularni modelga avtomatik e'lon qiladi
         # va model chaqirganda o'zi bajaradi.
-        self._tools = [web_search, get_current_time, set_reminder]
+        self._tools = [web_search, get_current_time, set_reminder, get_weather]
 
     def run(self, user_id: int, chat_id: int, user_text: str) -> str:
         """Foydalanuvchi xabariga agent javobini qaytaradi (bloklovchi).
