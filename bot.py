@@ -63,6 +63,12 @@ VAZIFALAR_MATNI = (
     "⏰ Eslatmalar — \"30 daqiqadan keyin meni eslat\"\n"
     "🧠 Savol-javob — sun'iy intellekt bilan suhbat\n"
     "🕐 Sana va vaqt — Asia/Tashkent\n\n"
+    "🎯 ASOSIY 5 VAZIFA:\n"
+    "1. 🧠 Savol-javob (sun'iy intellekt)\n"
+    "2. 🌤 Ob-havo (joriy ma'lumot)\n"
+    "3. ⏰ Eslatmalar (bot o'zi xabar yuboradi)\n"
+    "4. 📚 Darsliklar (13 fan bo'yicha)\n"
+    "5. 🎓 Test rejimi (/quiz)\n\n"
     "Pastdagi tugmalar orqali tezda foydalanishingiz mumkin 👇"
 )
 
