@@ -39,7 +39,32 @@ TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 agent = None  # main() da yaratiladi
 locks: dict[int, asyncio.Lock] = {}
 derslik_ctx: dict[int, str] = {}  # /derslik dan keyin mavzu raqami uchun kontekst
+pending: dict[int, str] = {}  # tugmadan keyingi kutish (weather/quiz)
 _sweeper_task: asyncio.Task | None = None
+
+# ——— Tugmali menyu (boshqa botlardagi kabi) ———
+KEYBOARD = ReplyKeyboardMarkup(
+    [
+        ["📚 Darsliklar", "🎓 Test rejimi"],
+        ["🌤 Ob-havo", "⏰ Eslatma"],
+        ["ℹ️ Vazifalar"],
+    ],
+    resize_keyboard=True,
+    is_persistent=True,
+)
+
+VAZIFALAR_MATNI = (
+    "🤖 Bilimdon — vazifalari:\n\n"
+    "📚 Darsliklar — 13 fan bo'yicha mavzular, formulalar va nazariya\n"
+    "🎓 Test rejimi — mavzu bo'yicha savollar, javoblarni baholash\n"
+    "🌤 Ob-havo — bugungi ob-havo va 3 kunlik prognoz\n"
+    "🔍 Qidiruv — internetdan joriy ma'lumot (yangilik, fakt)\n"
+    "📸 Rasm — masalani qadam-baqadam yechish, tavsiflash\n"
+    "⏰ Eslatmalar — \"30 daqiqadan keyin meni eslat\"\n"
+    "🧠 Savol-javob — sun'iy intellekt bilan suhbat\n"
+    "🕐 Sana va vaqt — Asia/Tashkent\n\n"
+    "Pastdagi tugmalar orqali tezda foydalanishingiz mumkin 👇"
+)
 
 MAX_MESSAGE = 4000  # Telegram xabar limiti — 4096
 
@@ -47,25 +72,68 @@ MAX_MESSAGE = 4000  # Telegram xabar limiti — 4096
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     logger.info("BUYRUQ: /start chat=%s", update.effective_chat.id)
     await update.message.reply_text(
-        "Salom! Men Bilimdonman — talabalarning AI yordamchisi.\n\n"
-        "🎓 Imtihonga tayyorlanish\n"
-        "• \"Algebra bo'yicha nazariyani tushuntir\"\n"
-        "• \"Fizikadan 5 ta savol ber\" yoki /quiz Fizika\n\n"
-        "📝 Topshiriqlar\n"
-        "• \"Bu misolni qadam-baqadam yechib ber\"\n"
-        "• \"Referat uchun reja tuzib ber\"\n\n"
-        "🔍 Umumiy savollar\n"
-        "• \"Toshkentda ob-havo qanday?\"\n"
-        "• Rasm yuboring — tavsiflab beraman\n\n"
-        "⏰ Eslatmalar\n"
-        "• \"Ertaga 7 da imtihonga eslat\"\n\n"
-        "Buyruqlar:\n"
-        "/derslik <fan> — fan bo'yicha darslik (masalan: /derslik Fizika)\n"
-        "/quiz <mavzu> — test rejimi (masalan: /quiz Algebra)\n"
-        "/reset — suhbatni yangidan boshlash\n"
-        "/help — yordam"
+        "Salom! Men Bilimdonman — talabalarning AI yordamchisi. 🤖\n\n"
+        + VAZIFALAR_MATNI
+        + "\n\nBuyruqlar: /derslik, /quiz, /reset, /vazifalar",
+        reply_markup=KEYBOARD,
     )
     logger.info("JAVOB YUBORILDI: /start chat=%s", update.effective_chat.id)
+
+
+async def cmd_vazifalar(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    logger.info("BUYRUQ: /vazifalar chat=%s", update.effective_chat.id)
+    await update.message.reply_text(VAZIFALAR_MATNI, reply_markup=KEYBOARD)
+
+
+# Tugma matni → amal
+async def _btn_derslik(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    from darsliklar import subjects_list
+
+    await update.message.reply_text(
+        subjects_list()
+        + "\n\nMisol: /derslik Matematika\nYoki fan nomini shu yerga yozing.",
+        reply_markup=KEYBOARD,
+    )
+
+
+async def _btn_quiz(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    pending[update.effective_user.id] = "quiz"
+    await update.message.reply_text(
+        "🎓 Test rejimi!\n\nQaysi mavzudan test kerak?\n"
+        "Mavzu nomini yozing: Algebra, Fizika, Informatika...",
+        reply_markup=KEYBOARD,
+    )
+
+
+async def _btn_weather(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    pending[update.effective_user.id] = "weather"
+    await update.message.reply_text(
+        "🌤 Ob-havo!\n\nQaysi shaharning ob-havosi kerak?\n"
+        "Shahar nomini yozing: Toshkent, Samarqand, Buxoro...",
+        reply_markup=KEYBOARD,
+    )
+
+
+async def _btn_reminder(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await update.message.reply_text(
+        "⏰ Eslatma qo'yish!\n\nMisol:\n"
+        "\"30 daqiqadan keyin meni eslat\"\n"
+        "\"Ertaga soat 9 da imtihonga eslat\"",
+        reply_markup=KEYBOARD,
+    )
+
+
+async def _btn_info(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await update.message.reply_text(VAZIFALAR_MATNI, reply_markup=KEYBOARD)
+
+
+BUTTON_ACTIONS = {
+    "📚 Darsliklar": _btn_derslik,
+    "🎓 Test rejimi": _btn_quiz,
+    "🌤 Ob-havo": _btn_weather,
+    "⏰ Eslatma": _btn_reminder,
+    "ℹ️ Vazifalar": _btn_info,
+}
 
 
 async def _reply_with_agent(update: Update, context: ContextTypes.DEFAULT_TYPE,
@@ -191,6 +259,25 @@ async def _keep_typing(bot, chat_id: int, stop: asyncio.Event) -> None:
 
 async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user_text = update.effective_message.text  # tahrirlangan xabar uchun ham
+    user_id = update.effective_user.id
+
+    # Tugma bosilganda — tegishli amal
+    btn = BUTTON_ACTIONS.get(user_text.strip())
+    if btn:
+        pending.pop(user_id, None)
+        await btn(update, context)
+        return
+
+    # Tugmadan keyingi kutish (ob-havo shahri / test mavzusi)
+    intent = pending.pop(user_id, None)
+    if intent == "weather" and not user_text.startswith("/"):
+        user_text = (
+            f"Ob-havo so'rovi: \"{user_text}\" shahri bo'yicha bugungi ob-havo va "
+            f"3 kunlik prognozni get_weather bilan ol. Shahar topilmasa — so'ra."
+        )
+    elif intent == "quiz" and not user_text.startswith("/"):
+        user_text = f"Test rejimi: \"{user_text}\" mavzusi bo'yicha test tuz, 1-savolni ber."
+
     await _reply_with_agent(update, context, user_text)
 
 
@@ -311,6 +398,7 @@ def main() -> None:
     app.add_handler(CommandHandler("reset", cmd_reset))
     app.add_handler(CommandHandler("quiz", cmd_quiz))
     app.add_handler(CommandHandler("derslik", cmd_derslik))
+    app.add_handler(CommandHandler("vazifalar", cmd_vazifalar))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_message))
     app.add_handler(MessageHandler(filters.PHOTO, on_photo))
     # Oxirgi: rasm/matn bo'lmagan yoki noma'lum buyruq
