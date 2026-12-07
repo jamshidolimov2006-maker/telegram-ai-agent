@@ -252,6 +252,11 @@ def _start_health_server() -> None:
             self.end_headers()
             self.wfile.write(b"OK")
 
+        def do_HEAD(self):  # noqa: N802
+            # Monitoring xizmatlari (UptimeRobot va boshqalar) HEAD so'rov yuboradi
+            self.send_response(200)
+            self.end_headers()
+
         def log_message(self, *args):  # loglarni to'ldirmaslik uchun
             pass
 
