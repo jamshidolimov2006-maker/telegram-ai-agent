@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from datetime import datetime, timedelta, timezone
+
+logger = logging.getLogger(__name__)
 
 # O'zbekiston — doimiy UTC+5 (yoz/qish vaqti o'zgarishi yo'q)
 UZ_TZ = timezone(timedelta(hours=5))
@@ -24,6 +27,7 @@ def web_search(query: str) -> str:
             with DDGS() as ddgs:
                 results = list(ddgs.text(query, max_results=5))
         except Exception as e:  # tarmoq xatosi, rate-limit va h.k.
+            logger.warning("web_search xatosi (urinish %s): %r", attempt + 1, e)
             last_error = str(e)
             time.sleep(1.5)
             continue
@@ -85,42 +89,53 @@ def get_weather(city: str) -> str:
         with urllib.request.urlopen(req, timeout=15) as resp:
             return json.loads(resp.read().decode())
 
-    try:
-        geo_url = (
-            "https://geocoding-api.open-meteo.com/v1/search?"
-            + urllib.parse.urlencode(
-                {"name": city, "count": 1, "language": "uz", "format": "json"}
+    w = None
+    last_err = None
+    for attempt in range(2):  # birinchi urinish ba'zan vaqtincha uziladi
+        try:
+            geo_url = (
+                "https://geocoding-api.open-meteo.com/v1/search?"
+                + urllib.parse.urlencode(
+                    {"name": city, "count": 1, "language": "uz", "format": "json"}
+                )
             )
-        )
-        results = _fetch(geo_url).get("results") or []
-        if not results:
-            return f"Shahar topilmadi: {city}. Boshqa nom bilan urinib ko'ring (masalan: Toshkent)."
-        loc = results[0]
-        name = loc.get("name", city)
-        country = loc.get("country", "")
+            results = _fetch(geo_url).get("results") or []
+            if not results:
+                return (
+                    f"Shahar topilmadi: {city}. Boshqa nom bilan urinib ko'ring "
+                    f"(masalan: Toshkent)."
+                )
+            loc = results[0]
+            name = loc.get("name", city)
+            country = loc.get("country", "")
 
-        weather_url = (
-            "https://api.open-meteo.com/v1/forecast?"
-            + urllib.parse.urlencode(
-                {
-                    "latitude": loc["latitude"],
-                    "longitude": loc["longitude"],
-                    "current": (
-                        "temperature_2m,apparent_temperature,relative_humidity_2m,"
-                        "weather_code,wind_speed_10m"
-                    ),
-                    "daily": (
-                        "temperature_2m_max,temperature_2m_min,weather_code,"
-                        "precipitation_probability_max"
-                    ),
-                    "forecast_days": 3,
-                    "timezone": "auto",
-                }
+            weather_url = (
+                "https://api.open-meteo.com/v1/forecast?"
+                + urllib.parse.urlencode(
+                    {
+                        "latitude": loc["latitude"],
+                        "longitude": loc["longitude"],
+                        "current": (
+                            "temperature_2m,apparent_temperature,relative_humidity_2m,"
+                            "weather_code,wind_speed_10m"
+                        ),
+                        "daily": (
+                            "temperature_2m_max,temperature_2m_min,weather_code,"
+                            "precipitation_probability_max"
+                        ),
+                        "forecast_days": 3,
+                        "timezone": "auto",
+                    }
+                )
             )
-        )
-        w = _fetch(weather_url)
-    except Exception as e:
-        return f"Ob-havoni olishda xatolik: {e}"
+            w = _fetch(weather_url)
+            break
+        except Exception as e:
+            last_err = e
+            logger.warning("get_weather xatosi (urinish %s): %r", attempt + 1, e)
+            time.sleep(1.5)
+    if w is None:
+        return f"Ob-havoni olishda xatolik: {last_err}"
 
     def _wcode(c) -> str:
         return _WCODES.get(c, "Noma'lum")
