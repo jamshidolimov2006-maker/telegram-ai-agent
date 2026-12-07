@@ -46,7 +46,86 @@ def web_search(query: str) -> str:
             )
         return "\n\n".join(blocks)
 
+    # DDGS ishlamasa — Vikipediya API dan zaxira qidiruv (serverlarda barqaror)
+    try:
+        wiki = _wiki_search(query)
+        if wiki:
+            logger.info("web_search: Vikipediya fallback ishladi (%s natija)", len(wiki))
+            return "\n\n".join(wiki)
+    except Exception as e:
+        logger.warning("web_search Vikipediya xatosi: %r", e)
+
     return f"Qidiruvda natija topilmadi: {last_error}"
+
+
+def _wiki_search(query: str, max_results: int = 3) -> list[str]:
+    """Vikipediya API dan qidiruv (DDG bloklanganda zaxira)."""
+    import json
+    import re
+    import urllib.parse
+    import urllib.request
+
+    def _get(url: str) -> dict:
+        req = urllib.request.Request(
+            url, headers={"User-Agent": "BilimdonBot/1.0 (student project)"}
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return json.loads(resp.read().decode())
+
+    for lang in ("uz", "ru", "en"):  # avval o'zbekcha, keyin boshqalar
+        api = (
+            f"https://{lang}.wikipedia.org/w/api.php?"
+            + urllib.parse.urlencode(
+                {
+                    "action": "query",
+                    "list": "search",
+                    "srsearch": query,
+                    "format": "json",
+                    "utf8": "1",
+                    "srlimit": max_results,
+                }
+            )
+        )
+        try:
+            data = _get(api)
+        except Exception:
+            continue
+        hits = data.get("query", {}).get("search", [])
+        if not hits:
+            continue
+        out = []
+        for i, h in enumerate(hits, 1):
+            snippet = re.sub(r"<[^>]+>", "", h.get("snippet", ""))
+            out.append(f"{i}. {h.get('title', '')} (Vikipediya, {lang})\n   {snippet}")
+        return out
+    return []
+
+
+def _ddg_html_search(query: str, max_results: int = 5) -> list[str]:
+    """DuckDuckGo HTML sahifasidan sodda qidiruv (API bloklanganda zaxira)."""
+    import html as htmllib
+    import re
+    import urllib.parse
+    import urllib.request
+
+    url = "https://html.duckduckgo.com/html/?" + urllib.parse.urlencode({"q": query})
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        page = resp.read().decode("utf-8", "ignore")
+
+    def _clean(s: str) -> str:
+        return htmllib.unescape(re.sub(r"<[^>]+>", "", s)).strip()
+
+    titles = re.findall(r'class="result__a"[^>]*>(.*?)</a>', page, re.S)
+    snippets = re.findall(r'class="result__snippet"[^>]*>(.*?)</a>', page, re.S)
+    out = []
+    for i in range(min(max_results, len(titles))):
+        snip = _clean(snippets[i]) if i < len(snippets) else ""
+        out.append(f"{i + 1}. {_clean(titles[i])}\n   {snip}")
+    return out
 
 
 def get_current_time() -> str:
