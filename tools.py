@@ -1,4 +1,4 @@
-"""AI agent vositalari: web-qidiruv, vaqt va eslatmalar."""
+"""AI agent vositalari: web-qidiruv, vaqt, ob-havo va eslatmalar."""
 
 from __future__ import annotations
 
@@ -101,33 +101,6 @@ def _wiki_search(query: str, max_results: int = 3) -> list[str]:
     return []
 
 
-def _ddg_html_search(query: str, max_results: int = 5) -> list[str]:
-    """DuckDuckGo HTML sahifasidan sodda qidiruv (API bloklanganda zaxira)."""
-    import html as htmllib
-    import re
-    import urllib.parse
-    import urllib.request
-
-    url = "https://html.duckduckgo.com/html/?" + urllib.parse.urlencode({"q": query})
-    req = urllib.request.Request(
-        url,
-        headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
-    )
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        page = resp.read().decode("utf-8", "ignore")
-
-    def _clean(s: str) -> str:
-        return htmllib.unescape(re.sub(r"<[^>]+>", "", s)).strip()
-
-    titles = re.findall(r'class="result__a"[^>]*>(.*?)</a>', page, re.S)
-    snippets = re.findall(r'class="result__snippet"[^>]*>(.*?)</a>', page, re.S)
-    out = []
-    for i in range(min(max_results, len(titles))):
-        snip = _clean(snippets[i]) if i < len(snippets) else ""
-        out.append(f"{i + 1}. {_clean(titles[i])}\n   {snip}")
-    return out
-
-
 def get_current_time() -> str:
     """Get the current date and time (Asia/Tashkent, UTC+5).
 
@@ -138,114 +111,258 @@ def get_current_time() -> str:
     return now.strftime("%Y-%m-%d %H:%M:%S — Asia/Tashkent (UTC+5)")
 
 
-_WCODES = {
-    0: "Ochiq osmon", 1: "Asosan ochiq", 2: "Bulutli", 3: "Qattiq bulutli",
-    45: "Tuman", 48: "Muzli tuman",
-    51: "Yengil yog'inchasi", 53: "O'rta yog'inchasi", 55: "Kuchli yog'inchasi",
-    61: "Yengil yomg'ir", 63: "O'rta yomg'ir", 65: "Kuchli yomg'ir",
-    66: "Muzli yomg'ir", 67: "Kuchli muzli yomg'ir",
-    71: "Yengil qor", 73: "Qor", 75: "Kuchli qor", 77: "Qor donachalari",
-    80: "Yomg'ir shamoli", 81: "Kuchli yomg'ir shamoli", 82: "Juda kuchli yomg'ir",
-    85: "Qor shamoli", 86: "Kuchli qor shamoli",
-    95: "Chaqmoqli bo'ron", 96: "Bo'ronli yomg'ir", 99: "Kuchli bo'ron",
+# ---------------------------------------------------------------------------
+# Ob-havo: Met.no (asosiy, bepul/kalitsiz) + Open-Meteo (zaxira)
+# ---------------------------------------------------------------------------
+
+# O'zbekiston shaharlari: nom → (kenglik, uzunlik)
+_CITIES: dict[str, tuple[float, float]] = {
+    "toshkent": (41.31, 69.24),
+    "samarqand": (39.65, 66.96),
+    "buxoro": (39.77, 64.42),
+    "namangan": (41.00, 71.67),
+    "andijon": (40.78, 72.34),
+    "fargona": (40.38, 71.79),
+    "kokon": (40.53, 71.79),
+    "nukus": (42.46, 59.60),
+    "karshi": (38.86, 65.78),
+    "termiz": (37.22, 67.28),
+    "guliston": (40.49, 68.79),
+    "jizzax": (40.12, 67.84),
+    "urganch": (41.55, 60.63),
+    "navoiy": (40.08, 65.38),
+    "shahrisabz": (39.06, 66.83),
+    "chirchiq": (41.47, 69.55),
+    "bekobod": (40.22, 69.23),
+    "denov": (38.27, 67.90),
+    "koson": (39.03, 65.58),
+    "kitob": (39.05, 66.57),
+    "uchqorgon": (41.07, 71.20),
+    "zarafshon": (41.57, 64.19),
+    "xiva": (41.38, 60.36),
+    "angren": (41.02, 70.14),
+    "almalyk": (40.84, 69.60),
+    "quvasoy": (40.30, 71.98),
+    "margilon": (40.47, 71.72),
+    "shahrixon": (40.62, 68.80),
+    "sirdaryo": (40.84, 68.66),
+    "ohangaron": (41.06, 69.22),
+    "boysun": (38.21, 66.84),
+    "qoqkon": (40.53, 71.79),
+    "tashkent": (41.31, 69.24),
 }
 
 
-def get_weather(city: str) -> str:
-    """Get current weather and a 3-day forecast for a city.
+def _norm_city(name: str) -> str:
+    """Shahar nomini soddalashtiradi: 'Toshkent shahar' → 'toshkent'."""
+    s = name.strip().lower()
+    for ch in ("'", "`", "ʻ", "’", "shahar", "viloyat", "sh.", ",", "."):
+        s = s.replace(ch, " ")
+    return " ".join(s.split())
 
-    Uses the free Open-Meteo API (no API key needed).
 
-    Args:
-        city: City name, e.g. "Toshkent" or "Samarqand".
-    """
-    import json
-    import urllib.parse
-    import urllib.request
+def _resolve_city(name: str) -> tuple[float, float, str] | None:
+    """Shahar nomidan (kenglik, uzunlik, nom) topadi."""
+    key = _norm_city(name)
+    # 1) Bazamizdagi shaharlar
+    for city, coords in _CITIES.items():
+        if city == key or city in key or key in city:
+            return coords[0], coords[1], city.capitalize()
+    # 2) Open-Meteo geocoding (ba'zan ishlaydi)
+    try:
+        import json
+        import urllib.parse
+        import urllib.request
 
-    def _fetch(url: str) -> dict:
+        url = (
+            "https://geocoding-api.open-meteo.com/v1/search?"
+            + urllib.parse.urlencode(
+                {"name": name, "count": 1, "language": "uz", "format": "json"}
+            )
+        )
         req = urllib.request.Request(url, headers={"User-Agent": "BilimdonBot/1.0"})
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            return json.loads(resp.read().decode())
-
-    w = None
-    last_err = None
-    for attempt in range(2):  # birinchi urinish ba'zan vaqtincha uziladi
-        try:
-            geo_url = (
-                "https://geocoding-api.open-meteo.com/v1/search?"
-                + urllib.parse.urlencode(
-                    {"name": city, "count": 1, "language": "uz", "format": "json"}
-                )
-            )
-            results = _fetch(geo_url).get("results") or []
-            if not results:
-                return (
-                    f"Shahar topilmadi: {city}. Boshqa nom bilan urinib ko'ring "
-                    f"(masalan: Toshkent)."
-                )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            results = json.loads(resp.read().decode()).get("results") or []
+        if results:
             loc = results[0]
-            name = loc.get("name", city)
-            country = loc.get("country", "")
+            return loc["latitude"], loc["longitude"], loc.get("name", name)
+    except Exception as e:
+        logger.warning("geocoding xatosi: %r", e)
+    return None
 
-            weather_url = (
-                "https://api.open-meteo.com/v1/forecast?"
-                + urllib.parse.urlencode(
-                    {
-                        "latitude": loc["latitude"],
-                        "longitude": loc["longitude"],
-                        "current": (
-                            "temperature_2m,apparent_temperature,relative_humidity_2m,"
-                            "weather_code,wind_speed_10m"
-                        ),
-                        "daily": (
-                            "temperature_2m_max,temperature_2m_min,weather_code,"
-                            "precipitation_probability_max"
-                        ),
-                        "forecast_days": 3,
-                        "timezone": "auto",
-                    }
-                )
-            )
-            w = _fetch(weather_url)
-            break
-        except Exception as e:
-            last_err = e
-            logger.warning("get_weather xatosi (urinish %s): %r", attempt + 1, e)
-            time.sleep(1.5)
-    if w is None:
-        return f"Ob-havoni olishda xatolik: {last_err}"
 
-    def _wcode(c) -> str:
-        return _WCODES.get(c, "Noma'lum")
+def _metno_weather(lat: float, lon: float, display: str) -> str | None:
+    """Met.no (yr.no) dan ob-havo. Muvaffaqiyatsiz bo'lsa None qaytaradi."""
+    import json
+    import urllib.request
+    from datetime import datetime as dt
 
-    cur = w.get("current", {})
-    daily = w.get("daily", {})
-    times = daily.get("time", [])
-    precip = daily.get("precipitation_probability_max") or [None] * len(times)
+    url = f"https://api.met.no/weatherapi/locationforecast/2.0/compact?lat={lat}&lon={lon}"
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "BilimdonBot/1.0 (student project; contact: none)"},
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        data = json.loads(resp.read().decode())
+
+    ts = data["properties"]["timeseries"]
+    if not ts:
+        return None
+
+    def _sym(part: dict | None) -> str:
+        if not part:
+            return ""
+        code = part.get("details", {}).get("symbol_code", "") or ""
+        c = code.split("_")[0]
+        mapping = {
+            "clearsky": "Ochiq osmon",
+            "fair": "Asosan ochiq",
+            "partlycloudy": "Qisman bulutli",
+            "cloudy": "Bulutli",
+            "fog": "Tuman",
+            "lightrain": "Yengil yomg'ir",
+            "rain": "Yomg'ir",
+            "heavyrain": "Kuchli yomg'ir",
+            "sleet": "Qor-yomg'ir",
+            "snow": "Qor",
+            "thunderstorm": "Chaqmoq",
+        }
+        for k, v in mapping.items():
+            if c.startswith(k):
+                return v
+        return ""
+
+    # Hozirgi holat
+    cur = ts[0]
+    inst = cur["data"]["instant"]["details"]
+    temp = inst.get("air_temperature")
+    wind = inst.get("wind_speed")
+    sym = _sym(cur["data"].get("next_1_hours")) or _sym(cur["data"].get("next_6_hours"))
+
+    # Kunlik agregat (Asia/Tashkent bo'yicha)
+    days: dict[str, dict] = {}
+    for item in ts:
+        t = dt.fromisoformat(item["time"].replace("Z", "+00:00")).astimezone(UZ_TZ)
+        day = t.strftime("%Y-%m-%d")
+        a = item["data"]["instant"]["details"].get("air_temperature")
+        if a is None:
+            continue
+        slot = days.setdefault(day, {"min": a, "max": a, "precip": 0.0, "sym": ""})
+        slot["min"] = min(slot["min"], a)
+        slot["max"] = max(slot["max"], a)
+        h1 = item["data"].get("next_1_hours", {}).get("details", {})
+        slot["precip"] += float(h1.get("precipitation_amount") or 0)
+        if not slot["sym"]:
+            slot["sym"] = _sym(item["data"].get("next_1_hours"))
 
     lines = [
-        f"🌤 Ob-havo: {name}" + (f", {country}" if country else ""),
+        f"🌤 Ob-havo: {display} (Met.no)",
         (
-            f"Hozir: {cur.get('temperature_2m')}°C "
-            f"(his qilinishi {cur.get('apparent_temperature')}°C), "
-            f"{_wcode(cur.get('weather_code'))}"
-        ),
-        (
-            f"Namlik: {cur.get('relative_humidity_2m')}%, "
-            f"Shamol: {cur.get('wind_speed_10m')} km/s"
+            f"Hozir: {round(temp, 1) if temp is not None else '?'}°C"
+            + (f", {sym}" if sym else "")
+            + (f", shamol {round(wind, 1)} m/s" if wind is not None else "")
         ),
         "",
         "Prognoz (3 kun):",
     ]
-    for i in range(min(3, len(times))):
-        p = f", yomg'ir ehtimoli {precip[i]}%" if precip[i] is not None else ""
+    for i, (day, s) in enumerate(list(days.items())[:3]):
+        precip = (
+            f", yomg'ir {round(s['precip'], 1)} mm" if s["precip"] >= 0.1 else ""
+        )
         lines.append(
-            f"• {times[i]}: {daily.get('temperature_2m_min', ['?'])[i]}…"
-            f"{daily.get('temperature_2m_max', ['?'])[i]}°C, "
-            f"{_wcode((daily.get('weather_code') or [None])[i])}{p}"
+            f"• {day}: {round(s['min'])}…{round(s['max'])}°C"
+            + (f", {s['sym']}" if s["sym" if False else "sym"] else "")
+            + precip
         )
     return "\n".join(lines)
+
+
+def _openmeteo_weather(lat: float, lon: float, display: str) -> str | None:
+    """Open-Meteo dan ob-havo (zaxira — ba'zan 429 beradi)."""
+    import json
+    import urllib.parse
+    import urllib.request
+
+    url = (
+        "https://api.open-meteo.com/v1/forecast?"
+        + urllib.parse.urlencode(
+            {
+                "latitude": lat,
+                "longitude": lon,
+                "current": "temperature_2m,weather_code,wind_speed_10m",
+                "daily": "temperature_2m_max,temperature_2m_min,weather_code,precipitation_probability_max",
+                "forecast_days": 3,
+                "timezone": "auto",
+            }
+        )
+    )
+    req = urllib.request.Request(url, headers={"User-Agent": "BilimdonBot/1.0"})
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        w = json.loads(resp.read().decode())
+
+    codes = {0: "Ochiq osmon", 1: "Asosan ochiq", 2: "Bulutli", 3: "Qattiq bulutli",
+             45: "Tuman", 48: "Muzli tuman", 51: "Yengil yog'inchasi",
+             61: "Yengil yomg'ir", 63: "O'rta yomg'ir", 65: "Kuchli yomg'ir",
+             71: "Qor", 73: "Qor", 75: "Kuchli qor", 80: "Yomg'ir shamoli",
+             81: "Kuchli yomg'ir", 95: "Chaqmoqli bo'ron"}
+    cur = w.get("current", {})
+    daily = w.get("daily", {})
+    unk = "Nomaʼlum"
+    cur_code = codes.get(cur.get("weather_code"), unk)
+    lines = [
+        f"🌤 Ob-havo: {display} (Open-Meteo)",
+        f"Hozir: {cur.get('temperature_2m')}°C, {cur_code}",
+        "",
+        "Prognoz (3 kun):",
+    ]
+    for i in range(min(3, len(daily.get("time", [])))):
+        p = daily.get("precipitation_probability_max") or [None] * 3
+        extra = f", yomg'ir {p[i]}%" if p[i] is not None else ""
+        d_code = codes.get((daily.get("weather_code") or [None])[i], unk)
+        lines.append(
+            f"• {daily['time'][i]}: {daily['temperature_2m_min'][i]}…"
+            f"{daily['temperature_2m_max'][i]}°C, {d_code}{extra}"
+        )
+    return "\n".join(lines)
+
+
+def get_weather(city: str) -> str:
+    """Get current weather and a 3-day forecast for a city (Uzbekistan and worldwide).
+
+    Uses Met.no (free, no API key) with Open-Meteo as fallback.
+
+    Args:
+        city: City name, e.g. "Toshkent" or "Samarqand".
+    """
+    resolved = _resolve_city(city)
+    if not resolved:
+        return (
+            f"Shahar topilmadi: {city}. Quyidagilardan birini yozing: "
+            f"Toshkent, Samarqand, Buxoro, Namangan, Andijon, Farg'ona, "
+            f"Nukus, Qarshi, Termiz, Guliston, Jizzax, Urganch, Navoiy."
+        )
+    lat, lon, display = resolved
+
+    try:
+        result = _metno_weather(lat, lon, display)
+        if result:
+            logger.info("get_weather: Met.no ishladi (%s)", display)
+            return result
+    except Exception as e:
+        logger.warning("get_weather Met.no xatosi: %r", e)
+
+    try:
+        result = _openmeteo_weather(lat, lon, display)
+        if result:
+            logger.info("get_weather: Open-Meteo ishladi (%s)", display)
+            return result
+    except Exception as e:
+        logger.warning("get_weather Open-Meteo xatosi: %r", e)
+
+    return (
+        "Ob-havo xizmatlari hozircha javob bermayapti. "
+        "Birozdan keyin qayta urinib ko'ring."
+    )
 
 
 class ReminderStore:
