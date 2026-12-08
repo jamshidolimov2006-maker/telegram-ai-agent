@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import base64
+import json
 import logging
+import os
 import threading
 import time
+import urllib.error
+import urllib.request
 from datetime import datetime, timedelta, timezone
 
 logger = logging.getLogger(__name__)
@@ -368,18 +373,125 @@ def get_weather(city: str) -> str:
 class ReminderStore:
     """Eslatmalarni saqlaydi va muddati tugaganlarini qaytaradi.
 
-    Xotirada saqlanadi: server qayta ishga tushsa eslatmalar yo'qoladi.
+    GitHub'ga (bot-state branch, reminders.json) saqlanadi — server
+    qayta ishga tushsa ham eslatmalar tiklanadi. GITHUB_TOKEN bo'lmasa
+    faqat xotirada ishlaydi.
     """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._items: list[dict] = []
+        self._gh_repo = os.getenv("GITHUB_REPO", "").strip()
+        self._gh_token = os.getenv("GITHUB_TOKEN", "").strip()
+        self._gh_branch = "bot-state"
+        self._gh_path = "reminders.json"
+        self._load_github()
+
+    # ---------- GitHub saqlash ----------
+    def _gh_api(self, path: str, payload: dict | None = None, method: str = "GET"):
+        url = f"https://api.github.com{path}"
+        data = json.dumps(payload).encode() if payload is not None else None
+        req = urllib.request.Request(
+            url,
+            data=data,
+            headers={
+                "Authorization": f"Bearer {self._gh_token}",
+                "Accept": "application/vnd.github+json",
+                "User-Agent": "bilimdon-bot",
+            },
+            method=method,
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return json.loads(resp.read().decode())
+
+    def _load_github(self) -> None:
+        if not (self._gh_repo and self._gh_token):
+            logger.info("GitHub saqlash o'chirilgan — eslatmalar xotirada saqlanadi.")
+            return
+        try:
+            info = self._gh_api(
+                f"/repos/{self._gh_repo}/contents/{self._gh_path}"
+                f"?ref={self._gh_branch}"
+            )
+            content = base64.b64decode(info["content"]).decode("utf-8")
+            items = json.loads(content)
+            cutoff = time.time() - 24 * 3600  # 1 soatdan oldin tugaganlar — tashlanadi
+            self._items = [
+                i
+                for i in items
+                if isinstance(i, dict) and float(i.get("fire_at", 0)) > cutoff
+            ]
+            logger.info("GitHub'dan %d eslatma yuklandi.", len(self._items))
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                logger.info("Eslatmalar fayli yo'q (birinchi marta).")
+            else:
+                logger.warning("GitHub'dan o'qish xatosi: HTTP %s", e.code)
+        except Exception:
+            logger.exception("GitHub'dan yuklashda xatolik")
+
+    def _save_github(self) -> None:
+        if not (self._gh_repo and self._gh_token):
+            return
+        try:
+            sha = None
+            try:
+                info = self._gh_api(
+                    f"/repos/{self._gh_repo}/contents/{self._gh_path}"
+                    f"?ref={self._gh_branch}"
+                )
+                sha = info.get("sha")
+            except urllib.error.HTTPError as e:
+                if e.code != 404:
+                    raise
+            payload = {
+                "message": f"bot: eslatmalar yangilandi ({len(self._items)} ta)",
+                "content": base64.b64encode(
+                    json.dumps(self._items, ensure_ascii=False).encode("utf-8")
+                ).decode(),
+                "branch": self._gh_branch,
+            }
+            if sha:
+                payload["sha"] = sha
+            try:
+                self._gh_api(
+                    f"/repos/{self._gh_repo}/contents/{self._gh_path}",
+                    payload,
+                    "PUT",
+                )
+            except urllib.error.HTTPError as e:
+                if e.code in (404, 422) and sha is None:
+                    # Branch yo'q — main dan yaratib, qayta urinamiz
+                    ref = self._gh_api(f"/repos/{self._gh_repo}/git/ref/heads/main")
+                    self._gh_api(
+                        f"/repos/{self._gh_repo}/git/refs",
+                        {
+                            "ref": f"refs/heads/{self._gh_branch}",
+                            "sha": ref["object"]["sha"],
+                        },
+                        "POST",
+                    )
+                    self._gh_api(
+                        f"/repos/{self._gh_repo}/contents/{self._gh_path}",
+                        payload,
+                        "PUT",
+                    )
+                else:
+                    raise
+            logger.info(
+                "GitHub'ga saqlandi: %d eslatma (branch=%s)",
+                len(self._items),
+                self._gh_branch,
+            )
+        except Exception:
+            logger.exception("GitHub'ga saqlashda xatolik")
 
     def add(self, chat_id: int, text: str, minutes: float) -> str:
         minutes = max(1.0, min(1440.0, float(minutes)))
         fire_at = time.time() + minutes * 60
         with self._lock:
             self._items.append({"chat_id": chat_id, "text": text, "fire_at": fire_at})
+        self._save_github()
         when = datetime.now(UZ_TZ) + timedelta(minutes=minutes)
         return (
             f"Eslatma qo'yildi: soat {when.strftime('%H:%M')} da "
@@ -393,4 +505,6 @@ class ReminderStore:
         with self._lock:
             due = [i for i in self._items if i["fire_at"] <= now]
             self._items = [i for i in self._items if i["fire_at"] > now]
+        if due:
+            self._save_github()
         return due
