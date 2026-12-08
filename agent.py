@@ -143,6 +143,29 @@ class Agent:
             self._current_chat_id = chat_id
             return self._run_locked(user_id, user_text)
 
+    def transcribe(self, audio: bytes, mime_type: str = "audio/ogg") -> str:
+        """Ovozli xabarni matnga aylantiradi (Gemini STT).
+
+        Chaqiruvchi tomon asyncio.to_thread ichida ishga tushirishi kerak.
+        """
+        from google.genai import types
+
+        prompt = (
+            "Bu ovozli xabar transkriptini chiqar. "
+            "Faqat o'zbek tilidagi matnni yoz — boshqa izoh, tarjima yoki "
+            "qo'shimcha qo'shma. Agar ovozda hech narsa aytilmasa bo'sh javob ber."
+        )
+        resp = self.client.models.generate_content(
+            model=self.model,
+            contents=[
+                types.Part.from_bytes(data=audio, mime_type=mime_type),
+                prompt,
+            ],
+        )
+        text = (resp.text or "").strip()
+        logger.info("TRANKRIPT: %d belgi", len(text))
+        return text
+
     def _run_locked(self, user_id: int, user_text: str) -> str:
         chat = self._chats.get(user_id)
         if chat is None or len(chat.get_history()) > self._max_history:

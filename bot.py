@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import io
 import logging
 import os
 import threading
@@ -70,7 +71,8 @@ VAZIFALAR_MATNI = (
     "⏰ Eslatmalar — \"30 daqiqadan keyin meni eslat\"\n"
     "🧠 Savol-javob — sun'iy intellekt bilan suhbat\n"
     "🕐 Sana va vaqt — Asia/Tashkent\n"
-    "🔊 Ovozli rejim — javoblar ovozli xabar bo'ladi (/ovoz)\n\n"
+    "🔊 Ovozli rejim — javoblar ovozli xabar bo'ladi (/ovoz)\n"
+    "🎤 Ovozli xabar — so'rovingizni eshitib, tushunib javob beradi\n\n"
     "🎯 ASOSIY 5 VAZIFA:\n"
     "1. 🧠 Savol-javob (sun'iy intellekt)\n"
     "2. 🌤 Ob-havo (joriy ma'lumot)\n"
@@ -335,9 +337,39 @@ async def _keep_typing(bot, chat_id: int, stop: asyncio.Event) -> None:
 async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user_text = update.effective_message.text  # tahrirlangan xabar uchun ham
     user_id = update.effective_user.id
+    message = update.effective_message
+
+    # 🎤 Ovozli xabar (STT): eshit → transkript → davom et
+    voice_msg = message.voice or message.audio
+    if voice_msg:
+        if agent is None:
+            await message.reply_text(
+                "Bot hozir ishga tushyapti — bir ozdan keyin qayta yuboring.",
+                reply_markup=KEYBOARD,
+            )
+            return
+        await context.bot.send_chat_action(
+            update.effective_chat.id, ChatAction.TYPING
+        )
+        try:
+            tg_file = await context.bot.get_file(voice_msg.file_id)
+            audio = bytes(await tg_file.download_as_bytearray())
+            transcript = await asyncio.to_thread(agent.transcribe, audio)
+        except Exception:
+            logger.exception("Ovozni transkript qilishda xatolik")
+            transcript = ""
+        if not transcript:
+            await message.reply_text(
+                "🎤 Ovozni tushunmadim. Iltimos, matn yozing yoki qayta yuboring.",
+                reply_markup=KEYBOARD,
+            )
+            return
+        await message.reply_text(f"🎤 Eshitdim:\n«{transcript}»")
+        logger.info("OVOZLI SO'ROV: user=%s → %s", user_id, transcript[:80])
+        user_text = transcript
 
     # Tugma bosilganda — tegishli amal
-    btn = BUTTON_ACTIONS.get(user_text.strip())
+    btn = BUTTON_ACTIONS.get(user_text.strip()) if user_text else None
     if btn:
         pending.pop(user_id, None)
         await btn(update, context)
