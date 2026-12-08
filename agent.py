@@ -134,7 +134,7 @@ class Agent:
 
         response = None
         last_err: Exception | None = None
-        for attempt in range(3):  # 503/5xx — Google tomonidagi vaqtinchalik yuklanish
+        for attempt in range(5):  # 503/5xx — Google tomonidagi vaqtinchalik yuklanish
             try:
                 response = chat.send_message(user_text)
                 last_err = None
@@ -145,11 +145,15 @@ class Agent:
                 transient = any(
                     code in err for code in ("503", "502", "504", "500", "UNAVAILABLE")
                 )
-                if transient and attempt < 2:
+                if transient and attempt < 4:
+                    wait = (4, 8, 12, 15)[attempt]
                     logger.warning(
-                        "Gemini vaqtinchalik xato (urinish %s): %r", attempt + 1, e
+                        "Gemini vaqtinchalik xato (urinish %s, %ss kutish): %r",
+                        attempt + 1,
+                        wait,
+                        e,
                     )
-                    time.sleep(3 * (attempt + 1))
+                    time.sleep(wait)
                     continue
                 logger.exception("Gemini API xatosi")
                 if "429" in err or "RESOURCE_EXHAUSTED" in err:
