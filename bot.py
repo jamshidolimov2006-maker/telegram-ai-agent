@@ -539,7 +539,12 @@ def main() -> None:
     app.add_handler(CommandHandler("derslik", cmd_derslik))
     app.add_handler(CommandHandler("vazifalar", cmd_vazifalar))
     app.add_handler(CommandHandler("ovoz", cmd_ovoz))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_message))
+    app.add_handler(
+        MessageHandler(
+            (filters.TEXT & ~filters.COMMAND) | filters.VOICE | filters.AUDIO,
+            on_message,
+        )
+    )
     app.add_handler(MessageHandler(filters.PHOTO, on_photo))
     # Oxirgi: rasm/matn bo'lmagan yoki noma'lum buyruq
     app.add_handler(MessageHandler(filters.ALL, on_other))
