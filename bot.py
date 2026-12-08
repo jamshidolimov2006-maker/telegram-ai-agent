@@ -97,9 +97,12 @@ async def cmd_vazifalar(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 async def _btn_derslik(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     from darsliklar import subjects_list
 
+    pending[update.effective_user.id] = "derslik_list"
     await update.message.reply_text(
         subjects_list()
-        + "\n\nMisol: /derslik Matematika\nYoki fan nomini shu yerga yozing.",
+        + "\n\nFaningiz raqamini yoki nomini yozing:\n"
+        "1 yoki Matematika\n2 yoki Fizika\n"
+        "Yoki: /derslik Matematika",
         reply_markup=KEYBOARD,
     )
 
@@ -316,7 +319,39 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         await btn(update, context)
         return
 
-    # Tugmadan keyingi kutish (ob-havo shahri / test mavzusi)
+    # Tugmadan keyingi kutish (ob-havo shahri / test mavzusi / darslik ro'yxati)
+    intent = pending.get(user_id, None)
+
+    # Darslik ro'yxatidan fan tanlash: raqam yoki nom
+    if intent == "derslik_list":
+        from darsliklar import DARSLIKLAR, find_subject, format_derslik
+
+        pending.pop(user_id, None)
+        subject = None
+        data = None
+        if user_text.strip().isdigit():
+            idx = int(user_text.strip())
+            subjects = list(DARSLIKLAR)
+            if 1 <= idx <= len(subjects):
+                subject = subjects[idx - 1]
+                data = DARSLIKLAR[subject]
+        else:
+            found = find_subject(user_text)
+            if found:
+                subject, data = found
+        if not data:
+            await update.message.reply_text(
+                "Fan topilmadi. Ro'yxatdan raqam (1-13) yoki nom yozing.\n"
+                "Misol: 1 yoki Matematika",
+                reply_markup=KEYBOARD,
+            )
+            return
+        text = format_derslik(subject, data)
+        derslik_ctx[user_id] = text
+        await update.message.reply_text(text, reply_markup=KEYBOARD)
+        logger.info("DARSLIK TANLANDI: user=%s fan=%s", user_id, subject)
+        return
+
     intent = pending.pop(user_id, None)
     if intent == "weather" and not user_text.startswith("/"):
         user_text = (

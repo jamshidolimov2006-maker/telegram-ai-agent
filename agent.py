@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import time
 
 from google import genai
 from google.genai import types
@@ -131,17 +132,38 @@ class Agent:
             chat = self._new_chat()
             self._chats[user_id] = chat
 
-        try:
-            response = chat.send_message(user_text)
-        except Exception as e:
-            err = str(e)
-            logger.exception("Gemini API xatosi")
-            if "429" in err or "RESOURCE_EXHAUSTED" in err:
-                return (
-                    "⏳ Hozircha AI so'rovlar limiti to'ldi (bepul reja: ~5 so'rov/daqiqa). "
-                    "Birozdan keyin qayta yozing — 1 daqiqada ochiladi."
+        response = None
+        last_err: Exception | None = None
+        for attempt in range(3):  # 503/5xx — Google tomonidagi vaqtinchalik yuklanish
+            try:
+                response = chat.send_message(user_text)
+                last_err = None
+                break
+            except Exception as e:
+                last_err = e
+                err = str(e)
+                transient = any(
+                    code in err for code in ("503", "502", "504", "500", "UNAVAILABLE")
                 )
-            return f"AI bilan bog'lanishda xatolik: {e}"
+                if transient and attempt < 2:
+                    logger.warning(
+                        "Gemini vaqtinchalik xato (urinish %s): %r", attempt + 1, e
+                    )
+                    time.sleep(3 * (attempt + 1))
+                    continue
+                logger.exception("Gemini API xatosi")
+                if "429" in err or "RESOURCE_EXHAUSTED" in err:
+                    return (
+                        "⏳ Hozircha AI so'rovlar limiti to'ldi (bepul reja: ~5 so'rov/daqiqa). "
+                        "Birozdan keyin qayta yozing — 1 daqiqada ochiladi."
+                    )
+                return f"AI bilan bog'lanishda xatolik: {e}"
+        if response is None:
+            return (
+                "⏳ AI xizmati hozircha band (503). Birozdan keyin qayta yozing — "
+                "avtomatik ravishda qayta urinish qilindi, lekin javob kelmadi."
+                + (f" ({last_err})" if last_err else "")
+            )
 
         try:
             text = (response.text or "").strip()
