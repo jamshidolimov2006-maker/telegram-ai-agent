@@ -90,7 +90,8 @@ VAZIFALAR_MATNI = (
     "🧠 Savol-javob — sun'iy intellekt bilan suhbat\n"
     "🕐 Sana va vaqt — Asia/Tashkent\n"
     "🔊 Ovozli rejim — javoblar ovozli xabar bo'ladi (/ovoz)\n"
-    "🎤 Ovozli xabar — so'rovingizni eshitib, tushunib javob beradi\n\n"
+    "🎤 Ovozli xabar — so'rovingizni eshitib, tushunib javob beradi\n"
+    "🔔 /uygontirish — budilnik tovushi (bildirishnoma ovozi qilib qo'ying)\n\n"
     "🎯 ASOSIY 5 VAZIFA:\n"
     "1. 🧠 Savol-javob (sun'iy intellekt)\n"
     "2. 🌤 Ob-havo (joriy ma'lumot)\n"
@@ -221,6 +222,46 @@ async def cmd_ovoz(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
         logger.info("OVOZ REJIMI: user=%s → yoqilgan", uid)
     await update.message.reply_text(msg, reply_markup=KEYBOARD)
+
+
+async def cmd_uygontirish(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Budilnik tovushini yuboradi — telefonda bildirishnoma ovozi qilib saqlanadi."""
+    import edge_tts
+
+    await context.bot.send_chat_action(update.effective_chat.id, ChatAction.UPLOAD_DOCUMENT)
+    text = (
+        "Uyg'oning! Uyg'oning! Uyg'oning! Kech qolyapsiz! "
+        "Bilimdon bot aytmoqda!"
+    )
+    audio = b""
+    for attempt in range(2):
+        try:
+            tts = edge_tts.Communicate(text, voice=DEFAULT_VOICE, rate="+15%")
+            await tts.save("/tmp/bilimdon_alarm_tone.mp3")
+            with open("/tmp/bilimdon_alarm_tone.mp3", "rb") as f:
+                audio = f.read()
+            break
+        except Exception:
+            if attempt == 0:
+                await asyncio.sleep(2)
+            else:
+                raise
+    if not audio:
+        return
+    await update.message.reply_audio(
+        audio,
+        title="Bilimdon budilnik",
+        performer="Bilimdon",
+        caption=(
+            "🔔 Budilnik tovushi tayyor!\n\n"
+            "📱 Uni bildirishnoma ovozi qilib qo'ying:\n"
+            "1.Audio faylni saqlang (⋮ → Saqlash)\n"
+            "2. Bilimdon chatida: ⋮ → Bildirishnoma ovozi\n"
+            "3. Shu faylni tanlang\n\n"
+            "Keyin eslatma vaqtida tovush O'ZI chiqadi! 🔊"
+        ),
+    )
+    logger.info("BUDILNIK TOVUSHI YUBORILDI: chat=%s", update.effective_chat.id)
 
 
 async def _send_voice_reply(update: Update, text: str) -> None:
@@ -631,6 +672,7 @@ def main() -> None:
     app.add_handler(CommandHandler("derslik", cmd_derslik))
     app.add_handler(CommandHandler("vazifalar", cmd_vazifalar))
     app.add_handler(CommandHandler("ovoz", cmd_ovoz))
+    app.add_handler(CommandHandler("uygontirish", cmd_uygontirish))
     app.add_handler(
         MessageHandler(
             (filters.TEXT & ~filters.COMMAND) | filters.VOICE | filters.AUDIO,
