@@ -572,6 +572,37 @@ async def on_startup(app: Application) -> None:
                     logger.info("ESLATMA YUBORILDI: chat=%s", r["chat_id"])
                 except Exception:
                     logger.exception("Eslatma yuborilmadi")
+                    continue
+
+                # 🎤 Ovozli eslatma — matnni ovozli o'qib beradi (uyg'ontirish uchun)
+                try:
+                    import edge_tts
+
+                    voice = voice_voice.get(r["chat_id"], DEFAULT_VOICE)
+                    audio = b""
+                    for attempt in range(2):
+                        try:
+                            tts = edge_tts.Communicate(
+                                r["text"][:700], voice=voice
+                            )
+                            await tts.save("/tmp/bilimdon_alarm.mp3")
+                            with open("/tmp/bilimdon_alarm.mp3", "rb") as f:
+                                audio = f.read()
+                            break
+                        except Exception:
+                            if attempt == 0:
+                                await asyncio.sleep(2)
+                            else:
+                                raise
+                    if audio:
+                        await app.bot.send_voice(
+                            chat_id=r["chat_id"], voice=audio
+                        )
+                        logger.info(
+                            "OVOZLI ESLATMA: chat=%s ovoz=%s", r["chat_id"], voice
+                        )
+                except Exception:
+                    logger.exception("Ovozli eslatma yuborilmadi")
 
     global _sweeper_task
     _sweeper_task = asyncio.create_task(sweeper())
