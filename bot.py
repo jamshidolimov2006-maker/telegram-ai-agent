@@ -41,6 +41,12 @@ locks: dict[int, asyncio.Lock] = {}
 derslik_ctx: dict[int, str] = {}  # /derslik dan keyin mavzu raqami uchun kontekst
 pending: dict[int, str] = {}  # tugmadan keyingi kutish (weather/quiz)
 voice_on: set[int] = set()  # ovozli rejim yoqilgan foydalanuvchilar
+voice_voice: dict[int, str] = {}  # foydalanuvchi tanlagan ovoz (default: erkak)
+VOICE_CHOICES = {
+    "erkak": "uz-UZ-SardorNeural",
+    "ayol": "uz-UZ-MadinaNeural",
+}
+DEFAULT_VOICE = "uz-UZ-SardorNeural"
 _sweeper_task: asyncio.Task | None = None
 
 # ——— Tugmali menyu (boshqa botlardagi kabi) ———
@@ -139,19 +145,30 @@ async def _btn_info(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def cmd_ovoz(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Ovozli rejimni yoqadi/yopadi — javoblar ovozli xabar bo'ladi."""
+    """Ovozli rejimni yoqadi/yopadi; /ovoz erkal | /ovoz ayol — ovoz tanlash."""
     uid = update.effective_user.id
-    if uid in voice_on:
+    arg = (context.args[0].lower() if context.args else "").strip()
+
+    if arg in VOICE_CHOICES:
+        voice_voice[uid] = VOICE_CHOICES[arg]
+        voice_on.add(uid)
+        name = "erkak (Sardor)" if arg == "erkak" else "ayol (Madina)"
+        msg = f"🔊 Ovozli rejim: YOQILDI — ovoz: {name}.\nBoshqa ovoz: /ovoz erkal | /ovoz ayol"
+        logger.info("OVOZ REJIMI: user=%s → yoqilgan, ovoz=%s", uid, name)
+    elif uid in voice_on:
         voice_on.discard(uid)
         msg = "🔊 Ovozli rejim: O'CHIRILDI — javoblar yozma bo'ladi."
+        logger.info("OVOZ REJIMI: user=%s → o'chirilgan", uid)
     else:
         voice_on.add(uid)
+        voice_voice.setdefault(uid, DEFAULT_VOICE)
         msg = (
             "🔊 Ovozli rejim: YOQILDI!\n\n"
-            "Endi barcha javoblar ovozli xabar bo'ladi. "
-            "Yana bir marta bosib yopasiz."
+            "Endi barcha javoblar ovozli xabar bo'ladi.\n"
+            "Ovozni almashtirish: /ovoz erkal | /ovoz ayol\n"
+            "Yopish: yana bir marta /ovoz"
         )
-    logger.info("OVOZ REJIMI: user=%s → %s", uid, "yoqilgan" if uid in voice_on else "o'chirilgan")
+        logger.info("OVOZ REJIMI: user=%s → yoqilgan", uid)
     await update.message.reply_text(msg, reply_markup=KEYBOARD)
 
 
@@ -159,15 +176,22 @@ async def _send_voice_reply(update: Update, text: str) -> None:
     """Matnni o'zbekcha ovozli xabar qilib yuboradi (edge-tts)."""
     import edge_tts
 
+    uid = update.effective_user.id
+    voice = voice_voice.get(uid, DEFAULT_VOICE)
     chunk = text[:700]
     if len(text) > 700:
         chunk += "... davomi matnda."
-    tts = edge_tts.Communicate(chunk, voice="uz-UZ-SardorNeural")
+    tts = edge_tts.Communicate(chunk, voice=voice)
     await tts.save("/tmp/bilimdon_voice.mp3")
     with open("/tmp/bilimdon_voice.mp3", "rb") as f:
         audio = f.read()
     await update.message.reply_voice(voice=audio)
-    logger.info("OVOZLI JAVOB YUBORILDI: chat=%s bayt=%s", update.effective_chat.id, len(audio))
+    logger.info(
+        "OVOZLI JAVOB: chat=%s ovoz=%s bayt=%s",
+        update.effective_chat.id,
+        voice,
+        len(audio),
+    )
 
 
 BUTTON_ACTIONS = {
