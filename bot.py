@@ -42,12 +42,30 @@ locks: dict[int, asyncio.Lock] = {}
 derslik_ctx: dict[int, str] = {}  # /derslik dan keyin mavzu raqami uchun kontekst
 pending: dict[int, str] = {}  # tugmadan keyingi kutish (weather/quiz)
 voice_on: set[int] = set()  # ovozli rejim yoqilgan foydalanuvchilar
-voice_voice: dict[int, str] = {}  # foydalanuvchi tanlagan ovoz (default: erkak)
-VOICE_CHOICES = {
-    "erkak": "uz-UZ-SardorNeural",
-    "ayol": "uz-UZ-MadinaNeural",
-}
-DEFAULT_VOICE = "uz-UZ-SardorNeural"
+voice_voice: dict[int, str] = {}  # foydalanuvchi tanlagan ovoz
+# 🎤 Ovozlar ro'yxati — /ovoz ro'yxat bilan ko'rish, /ovoz <raqam> bilan tanlash
+VOICE_LIST = [
+    ("Madina — o'zbek, ayol ⭐", "uz-UZ-MadinaNeural"),
+    ("Sardor — o'zbek, erkak", "uz-UZ-SardorNeural"),
+    ("Emel — turk, ayol", "tr-TR-EmelNeural"),
+    ("Ahmet — turk, erkak", "tr-TR-AhmetNeural"),
+    ("Banu — ozarbayjon, ayol", "az-AZ-BanuNeural"),
+    ("Babek — ozarbayjon, erkak", "az-AZ-BabekNeural"),
+    ("Aigul — qozog', ayol", "kk-KZ-AigulNeural"),
+    ("Daulet — qozog', erkak", "kk-KZ-DauletNeural"),
+    ("Svetlana — rus, ayol", "ru-RU-SvetlanaNeural"),
+    ("Dmitry — rus, erkak", "ru-RU-DmitryNeural"),
+]
+DEFAULT_VOICE = "uz-UZ-MadinaNeural"  # ⭐ yangi default ovoz
+
+
+def voice_list_text() -> str:
+    lines = ["🎤 Ovozlar ro'yxati (raqam yozib tanlang):", ""]
+    for i, (label, vid) in enumerate(VOICE_LIST, 1):
+        mark = " ←" if vid == DEFAULT_VOICE else ""
+        lines.append(f"{i}. {label}{mark}")
+    lines += ["", "Tanlash: /ovoz 3", "Yopish: /ovoz"]
+    return "\n".join(lines)
 _sweeper_task: asyncio.Task | None = None
 
 # ——— Tugmali menyu (boshqa botlardagi kabi) ———
@@ -147,27 +165,58 @@ async def _btn_info(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def cmd_ovoz(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Ovozli rejimni yoqadi/yopadi; /ovoz erkal | /ovoz ayol — ovoz tanlash."""
+    """Ovozli rejim: /ovoz — yoqish/yopish, /ovoz ro'yxat, /ovoz <raqam>."""
     uid = update.effective_user.id
     arg = (context.args[0].lower() if context.args else "").strip()
 
-    if arg in VOICE_CHOICES:
-        voice_voice[uid] = VOICE_CHOICES[arg]
+    # Ovozlar ro'yxatini ko'rsatish
+    if arg in ("royxat", "ro'yxat", "list", "ro'yxat"):
+        await update.message.reply_text(voice_list_text(), reply_markup=KEYBOARD)
+        return
+
+    # Raqam bilan ovoz tanlash (1-10) — avtomatik yoqadi
+    if arg.isdigit() and 1 <= int(arg) <= len(VOICE_LIST):
+        idx = int(arg) - 1
+        label, vid = VOICE_LIST[idx]
+        voice_voice[uid] = vid
         voice_on.add(uid)
-        name = "erkak (Sardor)" if arg == "erkak" else "ayol (Madina)"
-        msg = f"🔊 Ovozli rejim: YOQILDI — ovoz: {name}.\nBoshqa ovoz: /ovoz erkal | /ovoz ayol"
-        logger.info("OVOZ REJIMI: user=%s → yoqilgan, ovoz=%s", uid, name)
-    elif uid in voice_on:
+        msg = f"🎤 Ovoz tanlandi: {label}\n🔊 Ovozli rejim: YOQILDI!\n\nBoshqa ovoz: /ovoz ro'yxat"
+        logger.info("OVOZ TANLANDI: user=%s → %s", uid, vid)
+        await update.message.reply_text(msg, reply_markup=KEYBOARD)
+        return
+
+    # Eski nomlar (erkak/ayol) — saqlab qo'yildi
+    legacy = {"erkak": "uz-UZ-SardorNeural", "ayol": "uz-UZ-MadinaNeural"}
+    if arg in legacy:
+        voice_voice[uid] = legacy[arg]
+        voice_on.add(uid)
+        name = "Sardor (o'zbek, erkak)" if arg == "erkak" else "Madina (o'zbek, ayol)"
+        msg = f"🎤 Ovoz: {name}\n🔊 Ovozli rejim: YOQILDI! /ovoz ro'yxat — boshqa ovozlar"
+        await update.message.reply_text(msg, reply_markup=KEYBOARD)
+        return
+
+    # Noto'g'ri argument — ro'yxatni ko'rsat
+    if arg:
+        await update.message.reply_text(
+            "Bunday ovoz topilmadi.\n\n" + voice_list_text(), reply_markup=KEYBOARD
+        )
+        return
+
+    # Oddiy yoqish/yopish
+    if uid in voice_on:
         voice_on.discard(uid)
         msg = "🔊 Ovozli rejim: O'CHIRILDI — javoblar yozma bo'ladi."
         logger.info("OVOZ REJIMI: user=%s → o'chirilgan", uid)
     else:
         voice_on.add(uid)
         voice_voice.setdefault(uid, DEFAULT_VOICE)
+        name = next(
+            (lbl for lbl, vid in VOICE_LIST if vid == voice_voice[uid]), "Madina"
+        )
         msg = (
             "🔊 Ovozli rejim: YOQILDI!\n\n"
-            "Endi barcha javoblar ovozli xabar bo'ladi.\n"
-            "Ovozni almashtirish: /ovoz erkal | /ovoz ayol\n"
+            f"🎤 Ovoz: {name}\n"
+            "Boshqa ovozlar: /ovoz ro'yxat\n"
             "Yopish: yana bir marta /ovoz"
         )
         logger.info("OVOZ REJIMI: user=%s → yoqilgan", uid)
@@ -183,10 +232,22 @@ async def _send_voice_reply(update: Update, text: str) -> None:
     chunk = text[:700]
     if len(text) > 700:
         chunk += "... davomi matnda."
-    tts = edge_tts.Communicate(chunk, voice=voice)
-    await tts.save("/tmp/bilimdon_voice.mp3")
-    with open("/tmp/bilimdon_voice.mp3", "rb") as f:
-        audio = f.read()
+    audio = b""
+    for attempt in range(2):  # vaqtinchalik uzilishlarga qarshi 1 qayta urinish
+        try:
+            tts = edge_tts.Communicate(chunk, voice=voice)
+            await tts.save("/tmp/bilimdon_voice.mp3")
+            with open("/tmp/bilimdon_voice.mp3", "rb") as f:
+                audio = f.read()
+            break
+        except Exception:
+            if attempt == 0:
+                logger.warning("Ovoz yaratishda xato, qayta uriniladi...")
+                await asyncio.sleep(2)
+            else:
+                raise
+    if not audio:
+        return
     await update.message.reply_voice(voice=audio)
     logger.info(
         "OVOZLI JAVOB: chat=%s ovoz=%s bayt=%s",
