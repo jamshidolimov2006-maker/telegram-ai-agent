@@ -40,6 +40,7 @@ agent = None  # main() da yaratiladi
 locks: dict[int, asyncio.Lock] = {}
 derslik_ctx: dict[int, str] = {}  # /derslik dan keyin mavzu raqami uchun kontekst
 pending: dict[int, str] = {}  # tugmadan keyingi kutish (weather/quiz)
+voice_on: set[int] = set()  # ovozli rejim yoqilgan foydalanuvchilar
 _sweeper_task: asyncio.Task | None = None
 
 # ——— Tugmali menyu (boshqa botlardagi kabi) ———
@@ -47,7 +48,7 @@ KEYBOARD = ReplyKeyboardMarkup(
     [
         ["📚 Darsliklar", "🎓 Test rejimi"],
         ["🌤 Ob-havo", "⏰ Eslatma"],
-        ["ℹ️ Vazifalar"],
+        ["ℹ️ Vazifalar", "🔊 Ovozli rejim"],
     ],
     resize_keyboard=True,
     is_persistent=True,
@@ -62,7 +63,8 @@ VAZIFALAR_MATNI = (
     "📸 Rasm — masalani qadam-baqadam yechish, tavsiflash\n"
     "⏰ Eslatmalar — \"30 daqiqadan keyin meni eslat\"\n"
     "🧠 Savol-javob — sun'iy intellekt bilan suhbat\n"
-    "🕐 Sana va vaqt — Asia/Tashkent\n\n"
+    "🕐 Sana va vaqt — Asia/Tashkent\n"
+    "🔊 Ovozli rejim — javoblar ovozli xabar bo'ladi (/ovoz)\n\n"
     "🎯 ASOSIY 5 VAZIFA:\n"
     "1. 🧠 Savol-javob (sun'iy intellekt)\n"
     "2. 🌤 Ob-havo (joriy ma'lumot)\n"
@@ -133,12 +135,45 @@ async def _btn_info(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.message.reply_text(VAZIFALAR_MATNI, reply_markup=KEYBOARD)
 
 
+async def cmd_ovoz(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Ovozli rejimni yoqadi/yopadi — javoblar ovozli xabar bo'ladi."""
+    uid = update.effective_user.id
+    if uid in voice_on:
+        voice_on.discard(uid)
+        msg = "🔊 Ovozli rejim: O'CHIRILDI — javoblar yozma bo'ladi."
+    else:
+        voice_on.add(uid)
+        msg = (
+            "🔊 Ovozli rejim: YOQILDI!\n\n"
+            "Endi barcha javoblar ovozli xabar bo'ladi. "
+            "Yana bir marta bosib yopasiz."
+        )
+    logger.info("OVOZ REJIMI: user=%s → %s", uid, "yoqilgan" if uid in voice_on else "o'chirilgan")
+    await update.message.reply_text(msg, reply_markup=KEYBOARD)
+
+
+async def _send_voice_reply(update: Update, text: str) -> None:
+    """Matnni o'zbekcha ovozli xabar qilib yuboradi (edge-tts)."""
+    import edge_tts
+
+    chunk = text[:700]
+    if len(text) > 700:
+        chunk += "... davomi matnda."
+    tts = edge_tts.Communicate(chunk, voice="uz-UZ-SardorNeural")
+    await tts.save("/tmp/bilimdon_voice.mp3")
+    with open("/tmp/bilimdon_voice.mp3", "rb") as f:
+        audio = f.read()
+    await update.message.reply_voice(voice=audio)
+    logger.info("OVOZLI JAVOB YUBORILDI: chat=%s bayt=%s", update.effective_chat.id, len(audio))
+
+
 BUTTON_ACTIONS = {
     "📚 Darsliklar": _btn_derslik,
     "🎓 Test rejimi": _btn_quiz,
     "🌤 Ob-havo": _btn_weather,
     "⏰ Eslatma": _btn_reminder,
     "ℹ️ Vazifalar": _btn_info,
+    "🔊 Ovozli rejim": cmd_ovoz,
 }
 
 
@@ -181,6 +216,13 @@ async def _reply_with_agent(update: Update, context: ContextTypes.DEFAULT_TYPE,
             i // MAX_MESSAGE + 1,
             (len(reply) - 1) // MAX_MESSAGE + 1,
         )
+
+    # Ovozli rejim yoqilgan bo'lsa — birinchi bo'lakni ovozli ham yuboramiz
+    if user_id in voice_on:
+        try:
+            await _send_voice_reply(update, reply)
+        except Exception:
+            logger.exception("Ovozli javob yuborishda xatolik (matn yuborildi)")
 
 
 async def cmd_derslik(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -405,6 +447,7 @@ def main() -> None:
     app.add_handler(CommandHandler("quiz", cmd_quiz))
     app.add_handler(CommandHandler("derslik", cmd_derslik))
     app.add_handler(CommandHandler("vazifalar", cmd_vazifalar))
+    app.add_handler(CommandHandler("ovoz", cmd_ovoz))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_message))
     app.add_handler(MessageHandler(filters.PHOTO, on_photo))
     # Oxirgi: rasm/matn bo'lmagan yoki noma'lum buyruq
